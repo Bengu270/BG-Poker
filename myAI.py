@@ -3,6 +3,7 @@ from poker.game_state import GameState
 import math
 import random
 
+
 RANKS = {name: i for i, name in enumerate('one two three four five six seven eight nine ten jack queen king ace'.split(), 1)}
 SUITS = ['club', 'diamond', 'heart', 'spade']
 preCache = {}
@@ -80,6 +81,38 @@ def calcEquity(hand, board, numOpp, numSims, rangeThr=None):
     return score / numSims
 
 
+def shoveEV(hand, others, pot, allIn, numSims):
+    known = set(hand)
+    deck = [(rank, suit) for rank in range(2, 15) for suit in SUITS if (rank, suit) not in known]
+    total = 0.0
+    for _ in range(numSims):
+        cards = random.sample(deck, 5 + 2 * len(others))
+        board = cards[:5]
+        callers = []
+        bets = 0
+        for i, p in enumerate(others):
+            h1, h2 = cards[5 + 2 * i], cards[6 + 2 * i]
+            stack = p.chips_in_stack + p.chips_bet
+            put = min(stack, allIn)
+            req = put / (pot + allIn + put)
+            thr = 1 if req < 0.25 else 3 if req < 0.32 else 5 if req < 0.38 else 7 if req < 0.43 else 9
+            if chenScore(h1, h2) >= thr:
+                callers.append((h1, h2))
+                bets += put
+        if not callers:
+            total += pot
+            continue
+        mine = evaluateHand(list(hand) + board)
+        best = max(evaluateHand(list(c) + board) for c in callers)
+        if mine > best:
+            total += pot + bets
+        elif mine == best:
+            total += (pot + bets + allIn) / (1 + sum(1 for c in callers if evaluateHand(list(c) + board) == mine)) - allIn
+        else:
+            total -= allIn
+    return total / numSims
+
+
 def myAI(state: GameState) -> Action:
     me = state.my_player
     bigBlind = max(state.big_blind, 1)
@@ -144,14 +177,18 @@ def myAI(state: GameState) -> Action:
     if not board:
         if bigBlinds < 10:
             if not raised:
-                return shove if bigBlinds <= 5 or ratio >= 0.9 else fallback
+                if bigBlinds <= 5 or ratio >= 0.75:
+                    return shove
+                if canBeCalled and shoveEV(hand, others, pot, me.chips_in_stack, 250) > 0:
+                    return shove
+                return fallback
             if effEq > requiredEquity + 0.01:
                 return Action.call() if effEq < 0.62 else shove
             return Action.fold()
         if not raised:
             if strength >= 0.5:
                 return bet(4 * bigBlind - maxBet) if bigBlinds > 30 else shove
-            if strength >= (0.15 if numOpp == 1 else 0.22):
+            if strength >= (0.15 if numOpp == 1 else 0.12):
                 return bet(3 * bigBlind - maxBet)
             return fallback
         if effEq >= 0.66:
@@ -172,7 +209,7 @@ def myAI(state: GameState) -> Action:
         return bet(pot * 0.75)
     return fallback
 
-    return defaultAI(state)
+    return defaultAI
 
 
 def defaultAI(state: GameState) -> Action: # This ai runs if myAI raises an exception, returns an invalid action or takes too long
